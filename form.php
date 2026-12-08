@@ -2,52 +2,138 @@
 session_start();
 date_default_timezone_set('Asia/Jakarta');
 
-//inisialisasi data kasir di Session
-if (!isset($_SESSION['daftar'])) {
-    $_SESSION['daftar'] = [];
+$file_penyimpanan = __DIR__ . '/data_kasir.csv';
+$header_simpan = ['ID', 'Nama Produk', 'Jumlah', 'Harga', 'Total Harga'];
+
+function muatDataCsv(string $path, array $header): array
+{
+    if (!file_exists($path)) {
+        $fp = fopen($path, 'w');
+        if ($fp !== false) {
+            fputcsv($fp, $header);
+            fclose($fp);
+        }
+        return [];
+    }
+
+    $fp = fopen($path, 'r');
+    if ($fp === false) {
+        return [];
+    }
+
+    $baris_pertama = fgetcsv($fp);
+    if ($baris_pertama === false) {
+        fclose($fp);
+        return [];
+    }
+
+    $data = [];
+    while (($row = fgetcsv($fp)) !== false) {
+        if (empty(array_filter($row, fn($v) => trim((string) $v) !== ''))) {
+            continue;
+        }
+
+        $id = trim((string) ($row[0] ?? ''));
+        $nama = trim((string) ($row[1] ?? ''));
+        $jumlah = (int) ($row[2] ?? 0);
+        $harga = (int) ($row[3] ?? 0);
+        $total = isset($row[4]) && is_numeric(trim((string) $row[4]))
+            ? (int) $row[4]
+            : ($jumlah * $harga);
+        if ($id === '') {
+            $id = uniqid();
+        }
+
+        $data[] = [
+            'id' => $id,
+            'nama' => $nama,
+            'jumlah' => $jumlah,
+            'harga' => $harga,
+            'total' => $total
+        ];
+    }
+
+    fclose($fp);
+    return $data;
 }
-$daftar = &$_SESSION['daftar'];
+
+function simpanDataCsv(string $path, array $header, array $data): bool
+{
+    $fp = fopen($path, 'w');
+    if ($fp === false) {
+        return false;
+    }
+
+    if (flock($fp, LOCK_EX)) {
+        fputcsv($fp, $header);
+        foreach ($data as $item) {
+            fputcsv($fp, [
+                $item['id'],
+                $item['nama'],
+                $item['jumlah'],
+                $item['harga'],
+                $item['total']
+            ]);
+        }
+        flock($fp, LOCK_UN);
+    }
+
+    fclose($fp);
+    return true;
+}
+
+$daftar = muatDataCsv($file_penyimpanan, $header_simpan);
 $edit = null;
 $pesan = "";
 $error = "";
 
 //tambah,edit data
 if (isset($_POST['simpan'])) {
-    $id = $_POST['id'];
-    $nama = htmlspecialchars(trim($_POST['nama']));
-    $jumlah = (int) $_POST['jumlah'];
-    $harga = (int) $_POST['harga'];
+    $id = trim((string) ($_POST['id'] ?? ''));
+    $nama = trim((string) ($_POST['nama'] ?? ''));
+    $jumlah = (int) ($_POST['jumlah'] ?? 0);
+    $harga = (int) ($_POST['harga'] ?? 0);
     $total = $jumlah * $harga;
 
-    if ($id !== "") {
-        foreach ($daftar as &$item) {
-            if ($item['id'] === $id) {
-                $item['nama'] = $nama;
-                $item['jumlah'] = $jumlah;
-                $item['harga'] = $harga;
-                $item['total'] = $total;
-            }
-        }
-        unset($item);
-        $_SESSION['notif'] = "Data berhasil diperbarui!";
+    if ($nama === '' || $jumlah < 1 || $harga < 0) {
+        $error = "Input tidak valid! Pastikan Nama Produk terisi, Jumlah minimal 1, dan Harga tidak negatif.";
     } else {
-        $daftar[] = [
-            'id' => uniqid(),
-            'nama' => $nama,
-            'jumlah' => $jumlah,
-            'harga' => $harga,
-            'total' => $total
-        ];
-        $_SESSION['notif'] = "Data berhasil ditambahkan!";
+        if ($id !== "") {
+            foreach ($daftar as &$item) {
+                if ($item['id'] === $id) {
+                    $item['nama'] = $nama;
+                    $item['jumlah'] = $jumlah;
+                    $item['harga'] = $harga;
+                    $item['total'] = $total;
+                }
+            }
+            unset($item);
+            $_SESSION['notif'] = simpanDataCsv($file_penyimpanan, $header_simpan, $daftar)
+                ? "Data berhasil diperbarui di CSV!"
+                : "Gagal menyimpan perubahan ke CSV.";
+        } else {
+            $daftar[] = [
+                'id' => uniqid(),
+                'nama' => $nama,
+                'jumlah' => $jumlah,
+                'harga' => $harga,
+                'total' => $total
+            ];
+            $_SESSION['notif'] = simpanDataCsv($file_penyimpanan, $header_simpan, $daftar)
+                ? "Data berhasil ditambahkan ke CSV!"
+                : "Gagal menambahkan data ke CSV.";
+        }
+        header("Location: form.php");
+        exit;
     }
-    header("Location: form.php");
-    exit;
 }
 
 //hapus
 if (isset($_GET['hapus'])) {
     $daftar = array_values(array_filter($daftar, fn($item) => $item['id'] !== $_GET['hapus']));
-    $_SESSION['notif'] = "Data berhasil dihapus!";
+    $_SESSION['notif'] = simpanDataCsv($file_penyimpanan, $header_simpan, $daftar)
+        ? "Data berhasil dihapus dari CSV!"
+        : "Gagal menghapus data dari CSV.";
     header("Location: form.php");
     exit;
 }
@@ -55,8 +141,10 @@ if (isset($_GET['hapus'])) {
 // ambil data
 if (isset($_GET['edit'])) {
     foreach ($daftar as $item) {
-        if ($item['id'] === $_GET['edit'])
+        if ($item['id'] === $_GET['edit']) {
             $edit = $item;
+            break;
+        }
     }
 }
 
@@ -66,17 +154,17 @@ if (isset($_POST['import'])) {
         $file = fopen($_FILES['file_csv']['tmp_name'], 'r');
 
         //ubah ke huruf kecil semua agar mudah dicek
-        $header = fgetcsv($file);
-        $header = $header ? array_map(fn($h) => strtolower(trim($h)), $header) : [];
+        $header_csv = fgetcsv($file);
+        $header_csv = $header_csv ? array_map(fn($h) => strtolower(trim(ltrim((string) $h, "\xEF\xBB\xBF"))), $header_csv) : [];
         $kolom_wajib = ['nama produk', 'jumlah', 'harga'];
-        $kolom_kurang = array_diff($kolom_wajib, $header);
+        $kolom_kurang = array_diff($kolom_wajib, $header_csv);
 
         if (!empty($kolom_kurang)) {
             $error = "Import Ditolak! Header CSV kurang kolom: <b>" . implode(', ', $kolom_kurang) . "</b>";
         } else {
-            $idx_nama = array_search('nama produk', $header);
-            $idx_jumlah = array_search('jumlah', $header);
-            $idx_harga = array_search('harga', $header);
+            $idx_nama = array_search('nama produk', $header_csv);
+            $idx_jumlah = array_search('jumlah', $header_csv);
+            $idx_harga = array_search('harga', $header_csv);
 
             $data_baru = [];
             $baris_ke = 2;
@@ -84,20 +172,20 @@ if (isset($_POST['import'])) {
             $label_summary = ['--- summary ---', 'total jenis produk', 'total barang terjual', 'grand total pendapatan'];
 
             while (($row = fgetcsv($file)) !== false) {
-                if (empty(array_filter($row, fn($v) => trim((string)$v) !== ''))) {
+                if (empty(array_filter($row, fn($v) => trim((string) $v) !== ''))) {
                     $baris_ke++;
                     continue;
                 }
 
-                $kolom_pertama = strtolower(trim($row[0] ?? ''));
+                $kolom_pertama = strtolower(trim(ltrim((string) ($row[0] ?? ''), "\xEF\xBB\xBF")));
                 if (in_array($kolom_pertama, $label_summary, true) || str_contains($kolom_pertama, 'summary')) {
                     break;
                 }
 
                 $kekurangan = [];
-                $nama = trim($row[$idx_nama] ?? '');
-                $jumlah = trim($row[$idx_jumlah] ?? '');
-                $harga = trim($row[$idx_harga] ?? '');
+                $nama = trim((string) ($row[$idx_nama] ?? ''));
+                $jumlah = trim((string) ($row[$idx_jumlah] ?? ''));
+                $harga = trim((string) ($row[$idx_harga] ?? ''));
 
                 if ($nama === '')
                     $kekurangan[] = "Nama Produk";
@@ -112,13 +200,13 @@ if (isset($_POST['import'])) {
                     break;
                 }
 
-                $nama_clean = htmlspecialchars($nama);
                 $jumlah_int = (int) $jumlah;
                 $harga_int = (int) $harga;
                 $duplikat = false;
+
                 foreach ($daftar as $lama) {
                     if (
-                        strtolower($lama['nama']) === strtolower($nama_clean) &&
+                        strtolower($lama['nama']) === strtolower($nama) &&
                         (int) $lama['jumlah'] === $jumlah_int &&
                         (int) $lama['harga'] === $harga_int
                     ) {
@@ -130,7 +218,7 @@ if (isset($_POST['import'])) {
                 if (!$duplikat) {
                     foreach ($data_baru as $calon) {
                         if (
-                            strtolower($calon['nama']) === strtolower($nama_clean) &&
+                            strtolower($calon['nama']) === strtolower($nama) &&
                             $calon['jumlah'] === $jumlah_int &&
                             $calon['harga'] === $harga_int
                         ) {
@@ -141,14 +229,15 @@ if (isset($_POST['import'])) {
                 }
 
                 if ($duplikat) {
-                    $error = "Import Ditolak! Data pada <b>baris ke-$baris_ke</b> (<b>$nama_clean</b> - Jumlah: $jumlah_int, Harga: Rp " . number_format($harga_int, 0, ',', '.') . ") sudah ada (duplikat).";
+                    $nama_aman = htmlspecialchars($nama);
+                    $error = "Import Ditolak! Data pada <b>baris ke-$baris_ke</b> (<b>$nama_aman</b> - Jumlah: $jumlah_int, Harga: Rp " . number_format($harga_int, 0, ',', '.') . ") sudah ada (duplikat).";
                     $ada_error_baris = true;
                     break;
                 }
 
                 $data_baru[] = [
                     'id' => uniqid(),
-                    'nama' => $nama_clean,
+                    'nama' => $nama,
                     'jumlah' => $jumlah_int,
                     'harga' => $harga_int,
                     'total' => $jumlah_int * $harga_int
@@ -158,7 +247,9 @@ if (isset($_POST['import'])) {
 
             if (!$ada_error_baris) {
                 $daftar = array_merge($daftar, $data_baru);
-                $_SESSION['notif'] = count($data_baru) . " data berhasil di-import dari CSV!";
+                $_SESSION['notif'] = simpanDataCsv($file_penyimpanan, $header_simpan, $daftar)
+                    ? count($data_baru) . " data berhasil di-import dan disimpan ke CSV!"
+                    : "Data berhasil di-import, tapi gagal menyimpan ke CSV.";
                 header("Location: form.php");
                 exit;
             }
@@ -228,16 +319,18 @@ if (isset($_SESSION['notif'])) {
 
 <!DOCTYPE html>
 <html lang="id">
+
 <head>
     <meta charset="UTF-8">
     <title>Aplikasi Kasir Sederhana</title>
     <link rel="stylesheet" href="style.css">
 </head>
+
 <body>
     <h2>Aplikasi Kasir</h2>
     <!-- notif -->
     <?php if ($pesan): ?>
-        <div class="alert-sukses"><?= $pesan ?></div>
+        <div class="alert-sukses"><?= htmlspecialchars($pesan) ?></div>
     <?php endif; ?>
     <?php if ($error): ?>
         <div class="alert-error"><?= $error ?></div>
@@ -247,20 +340,20 @@ if (isset($_SESSION['notif'])) {
     <div class="card">
         <h3><?= $edit ? "Edit Produk" : "Tambah Produk Manual" ?></h3>
         <form method="POST">
-            <input type="hidden" name="id" value="<?= $edit['id'] ?? '' ?>">
+            <input type="hidden" name="id" value="<?= htmlspecialchars($edit['id'] ?? '') ?>">
             <div class="form-group">
                 <label>Nama Produk</label>
-                <input type="text" name="nama" required value="<?= $edit['nama'] ?? '' ?>">
+                <input type="text" name="nama" required value="<?= htmlspecialchars($edit['nama'] ?? '') ?>">
             </div>
             <div class="form-group">
                 <label>Jumlah</label>
-                <input type="number" name="jumlah" id="jml" required min="1" value="<?= $edit['jumlah'] ?? '1' ?>"
-                    oninput="hitung()">
+                <input type="number" name="jumlah" id="jml" required min="1"
+                    value="<?= htmlspecialchars((string) ($edit['jumlah'] ?? '1')) ?>" oninput="hitung()">
             </div>
             <div class="form-group">
                 <label>Harga Satuan</label>
-                <input type="number" name="harga" id="hrg" required min="0" value="<?= $edit['harga'] ?? '' ?>"
-                    oninput="hitung()">
+                <input type="number" name="harga" id="hrg" required min="0"
+                    value="<?= htmlspecialchars((string) ($edit['harga'] ?? '')) ?>" oninput="hitung()">
             </div>
             <div class="total-preview">
                 <b>Total Harga: <span id="tot">Rp 0</span></b>
@@ -316,13 +409,13 @@ if (isset($_SESSION['notif'])) {
                     $grand += $i['total'];
                     ?>
                     <tr>
-                        <td><?= $i['nama'] ?></td>
-                        <td><?= $i['jumlah'] ?></td>
-                        <td>Rp <?= number_format($i['harga'], 0, ',', '.') ?></td>
-                        <td>Rp <?= number_format($i['total'], 0, ',', '.') ?></td>
+                        <td><?= htmlspecialchars($i['nama']) ?></td>
+                        <td><?= (int) $i['jumlah'] ?></td>
+                        <td>Rp <?= number_format((int) $i['harga'], 0, ',', '.') ?></td>
+                        <td>Rp <?= number_format((int) $i['total'], 0, ',', '.') ?></td>
                         <td>
-                            <a href="?edit=<?= $i['id'] ?>" class="btn-link btn-edit">Edit</a>
-                            <a href="?hapus=<?= $i['id'] ?>" class="btn-link btn-delete"
+                            <a href="?edit=<?= urlencode($i['id']) ?>" class="btn-link btn-edit">Edit</a>
+                            <a href="?hapus=<?= urlencode($i['id']) ?>" class="btn-link btn-delete"
                                 onclick="return confirm('Yakin ingin menghapus?')">Hapus</a>
                         </td>
                     </tr>
